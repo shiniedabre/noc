@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Night shift handover</title>
+<style>
+:root{
+  --bg:#f6f7f8; --card:#fff; --ink:#1b1f23; --ink2:#59636e; --line:#dde1e5;
+  --ok:#d5e3dc; --partial:#e6c85c; --blip:#efb3b3; --unpl:#c4262e; --plan:#3a6bb8;
+  --miss:#8b929a; --decom:#eef0f2; --sleep:#7a3fd1; --accent:#1f5f8b;
+}
+@media (prefers-color-scheme: dark){
+  :root:not([data-theme="light"]){
+    --bg:#14171a; --card:#1c2024; --ink:#e8eaed; --ink2:#9aa4ae; --line:#2e353c;
+    --ok:#2b3d35; --partial:#b99a2e; --blip:#7a4046; --unpl:#e5545b; --plan:#6a9be0;
+    --miss:#6c737b; --decom:#23282d; --sleep:#a67af0; --accent:#6fb1dd;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+header{padding:20px 16px 8px;max-width:1240px;margin:0 auto}
+h1{font-size:22px;margin:0 0 2px}
+.sub{color:var(--ink2);font-size:13px}
+main{max-width:1240px;margin:0 auto;padding:0 16px 40px}
+section{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;margin-top:16px}
+h2{font-size:16px;margin:0 0 4px}
+.hint{color:var(--ink2);font-size:12.5px;margin:0 0 12px}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-top:12px}
+.kpi{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.kpi b{display:block;font-size:24px;font-variant-numeric:tabular-nums}
+.kpi span{color:var(--ink2);font-size:12.5px}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{font-size:12px;color:var(--ink2);font-weight:600}
+tbody tr{cursor:pointer} tbody tr:hover{background:var(--bg)}
+.tablewrap{overflow-x:auto;max-height:360px;overflow-y:auto}
+.tag{display:inline-block;padding:1px 8px;border-radius:99px;font-size:12px;font-weight:600;border:1px solid}
+.tag.u{color:var(--unpl);border-color:var(--unpl)} .tag.p{color:var(--plan);border-color:var(--plan)}
+.filters{display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap}
+.filters button{border:1px solid var(--line);background:var(--card);color:var(--ink);padding:5px 12px;border-radius:99px;cursor:pointer;font:inherit}
+.filters button[aria-pressed="true"]{background:var(--accent);color:#fff;border-color:var(--accent)}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin:6px 0 10px;font-size:12.5px}
+.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-2px;border:1px solid var(--line)}
+#hmwrap{position:relative;max-height:540px;overflow:auto;border:1px solid var(--line);border-radius:6px}
+#axis{position:sticky;top:0;height:22px;background:var(--card);z-index:2;border-bottom:1px solid var(--line);font-size:11px;color:var(--ink2)}
+#axis span{position:absolute;top:3px;transform:translateX(-50%)}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);padding:5px 9px;border-radius:6px;font-size:12px;display:none;z-index:9;max-width:260px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+.card{border:1px solid var(--line);border-radius:8px;padding:12px}
+.card h3{margin:0 0 2px;font-size:15px}
+.card dl{display:grid;grid-template-columns:auto 1fr;gap:2px 12px;margin:8px 0 0;font-size:13px}
+.card dt{color:var(--ink2)} .card dd{margin:0;font-variant-numeric:tabular-nums}
+svg text{fill:var(--ink2);font-size:11px}
+.note{font-size:12.5px;color:var(--ink2);margin-top:8px}
+@media(max-width:600px){.kpi b{font-size:20px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Night shift handover</h1>
+  <div class="sub" id="meta">Loading…</div>
+</header>
+<main>
+  <div class="kpis" id="kpis"></div>
+
+  <section>
+    <h2>Incidents</h2>
+    <p class="hint">2+ intervals in a row with avail_sec = 0, overlapping cells on one site merged. Click a row to find it on the map. Times are IST (UTC+5:30).</p>
+    <div class="filters" id="filters" role="group" aria-label="Filter incidents">
+      <button data-f="all" aria-pressed="true">All</button>
+      <button data-f="u" aria-pressed="false">Unplanned</button>
+      <button data-f="p" aria-pressed="false">Planned</button>
+    </div>
+    <div class="tablewrap"><table id="inc"><thead><tr>
+      <th>ID</th><th>Site</th><th>Type</th><th>Start (IST)</th><th>End (IST)</th><th>Minutes</th><th>Cells</th><th>Vendor</th><th>Ticket</th>
+    </tr></thead><tbody></tbody></table></div>
+  </section>
+
+  <section>
+    <h2>All 480 cells over 48 hours</h2>
+    <p class="hint">One row per cell (grouped by site), one column per 5-minute interval. Hover for details.</p>
+    <div class="legend" id="legend"></div>
+    <div id="hmwrap"><div id="axis"></div><canvas id="hm"></canvas></div>
+  </section>
+
+  <section>
+    <h2>Network traffic per hour</h2>
+    <p class="hint">Downlink volume summed over all cells, from the running counter (GB, 1 GB = 10⁹ bytes).</p>
+    <div id="traffic"></div>
+  </section>
+
+  <section>
+    <h2>Sleeping-cell suspects</h2>
+    <p class="hint">Cell reports itself available, but has no connected users, no call attempts and no bytes for 2 h or more — while the same cell was busy at the same time yesterday. Cells that are quiet at the same hours every day are not flagged.</p>
+    <div class="cards" id="sleep"></div>
+    <p class="note" id="sleepnote"></p>
+  </section>
+</main>
+<div id="tip"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const fmt = n => n.toLocaleString("en-IN",{maximumFractionDigits:1});
+const COL = ["--ok","--partial","--blip","--unpl","--plan","--miss","--decom","--sleep"];
+const LABEL = ["Normal","Partly available","Brief down (1 interval, not an incident)","Unplanned incident","Planned incident","Missing row (not an outage)","Decommissioned","Sleeping suspect"];
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+let S, INC, SLP, TRF, HM, filter = "all", hi = null;
+const SLOTS = 576, EPOCH = Date.UTC(2026,11,7), IST = 330*60000;
+const istStr = slot => new Date(EPOCH + slot*300000 + IST).toISOString().slice(0,16).replace("T"," ");
+
+async function api(n){ const r = await fetch("/api/"+n); const j = await r.json(); if(j.handover_ref!=="NOC-4087") throw new Error("bad ref"); return j; }
+
+async function init(){
+  [S, INC, SLP, TRF, HM] = await Promise.all(["summary","incidents","sleeping","traffic","heatmap"].map(api));
+  INC = INC.incidents; SLP = SLP.suspects;
+  $("#meta").textContent = `Ref ${S.handover_ref} · ${fmt(S.rows_read)} rows read, ${fmt(S.duplicates_dropped)} duplicates dropped · 7–8 Dec 2026 (UTC) · pipeline ran at ${fmt(S.perf.rows_per_sec)} rows/s on ${S.perf.workers} workers`;
+  kpis(); incTable(); legend(); drawHeatmap(); traffic(); sleeping();
+}
+function kpis(){
+  const items = [
+    [fmt(S.total_traffic_gb)+" GB","Total downlink traffic, 48 h"],
+    [S.incidents_unplanned,"Unplanned incidents"],
+    [S.incidents_planned,"Planned (maintenance) incidents"],
+    [fmt(S.unplanned_downtime_cell_minutes)+" min","Unplanned downtime (cell-minutes)"],
+    [S.sleeping_cells.length,"Sleeping-cell suspects"],
+    [S.avg_prb_pct+"%","Average PRB utilisation"]];
+  $("#kpis").innerHTML = items.map(([v,l])=>`<div class="kpi"><b>${v}</b><span>${l}</span></div>`).join("");
+}
+function incTable(){
+  const rows = INC.filter(i => filter==="all" || (filter==="p")===i.planned);
+  $("#inc tbody").innerHTML = rows.map(i=>`<tr data-id="${i.id}">
+    <td>${i.id}</td><td>${i.site_id}</td>
+    <td><span class="tag ${i.planned?"p":"u"}">${i.planned?"Planned":"Unplanned"}</span></td>
+    <td>${i.start_ist}</td><td>${i.end_ist}</td><td>${i.minutes}</td><td>${i.n_cells}/3</td><td>${i.vendor}</td><td>${i.ticket||"—"}</td></tr>`).join("");
+  document.querySelectorAll("#inc tbody tr").forEach(tr=>tr.onclick=()=>focusInc(tr.dataset.id));
+}
+document.querySelectorAll("#filters button").forEach(b=>b.onclick=()=>{
+  filter=b.dataset.f; document.querySelectorAll("#filters button").forEach(x=>x.setAttribute("aria-pressed",x===b)); incTable();});
+
+function legend(){ $("#legend").innerHTML = LABEL.map((l,i)=>`<span><i style="background:var(${COL[i]})"></i>${l}</span>`).join(""); }
+
+const RH = 3;
+function drawHeatmap(){
+  const cv = $("#hm"), wrap = $("#hmwrap"), W = Math.max(wrap.clientWidth-2, 576);
+  const dpr = window.devicePixelRatio||1, rows = HM.rows, H = rows.length*RH;
+  cv.width = W*dpr; cv.height = H*dpr; cv.style.width = W+"px"; cv.style.height = H+"px";
+  const g = cv.getContext("2d"); g.scale(dpr,dpr);
+  const colors = COL.map(css), cw = W/SLOTS;
+  g.fillStyle = css("--card"); g.fillRect(0,0,W,H);
+  rows.forEach((r,y)=>{ for(let x=0;x<SLOTS;x++){ g.fillStyle = colors[+r.s[x]]; g.fillRect(x*cw,y*RH,cw+0.4,RH-0.5); } });
+  if(hi){ g.strokeStyle = css("--ink"); g.lineWidth = 1.5;
+    rows.forEach((r,y)=>{ if(r.site_id===hi.site){ g.strokeRect(Math.max(0,hi.s*cw-3),y*RH-.5,(hi.e-hi.s)*cw+6,RH); } }); }
+  // axis: a label every 6h (IST)
+  let ax = ""; for(let s=0;s<SLOTS;s+=72){ const t=istStr(s); ax += `<span style="left:${s*cw}px">${t.slice(5,10)} ${t.slice(11)}</span>`; }
+  $("#axis").style.width = W+"px"; $("#axis").innerHTML = ax;
+  cv._m = {cw};
+}
+$("#hm").addEventListener("mousemove", e=>{
+  const cv = e.target, r = cv.getBoundingClientRect(), cw = cv._m.cw;
+  const x = Math.floor((e.clientX-r.left)/cw), y = Math.floor((e.clientY-r.top)/RH), row = HM.rows[y];
+  const tip = $("#tip"); if(!row || x<0 || x>=SLOTS){ tip.style.display="none"; return; }
+  tip.innerHTML = `<b>${row.cell_id}</b> (${row.vendor})<br>${istStr(x)} IST<br>${LABEL[+row.s[x]]}`;
+  tip.style.display="block"; tip.style.left=(e.clientX+14)+"px"; tip.style.top=(e.clientY+14)+"px";
+});
+$("#hm").addEventListener("mouseleave",()=>$("#tip").style.display="none");
+function focusInc(id){
+  const i = INC.find(x=>x.id===id); hi = {site:i.site_id,s:i.start_slot,e:i.end_slot}; drawHeatmap();
+  const y = HM.rows.findIndex(r=>r.site_id===i.site_id)*RH, w = $("#hmwrap");
+  w.scrollTo({top:Math.max(0,y-120),behavior:"smooth"}); w.scrollIntoView({behavior:"smooth",block:"center"});
+}
+
+function traffic(){
+  const d = TRF.hourly, W=1100, H=220, m={l:46,r:10,t:10,b:26};
+  const mx = Math.max(...d.map(x=>x.gb))*1.08, X=i=>m.l+i*(W-m.l-m.r)/(d.length-1), Y=v=>m.t+(H-m.t-m.b)*(1-v/mx);
+  let svg=`<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Hourly downlink traffic in GB">`;
+  for(let k=0;k<=4;k++){const v=mx*k/4; svg+=`<line x1="${m.l}" x2="${W-m.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="${css("--line")}"/><text x="${m.l-6}" y="${Y(v)+4}" text-anchor="end">${fmt(Math.round(v))}</text>`;}
+  for(let i=0;i<d.length;i+=6) svg+=`<text x="${X(i)}" y="${H-8}" text-anchor="middle">${d[i].hour_ist.slice(5,10)} ${d[i].hour_ist.slice(11)}</text>`;
+  svg+=`<polyline fill="none" stroke="${css("--accent")}" stroke-width="2" stroke-linejoin="round" points="${d.map((p,i)=>X(i)+","+Y(p.gb)).join(" ")}"/>
+        <line id="cx" y1="${m.t}" y2="${H-m.b}" stroke="${css("--ink2")}" style="display:none"/><circle id="cd" r="4" fill="${css("--accent")}" stroke="${css("--card")}" stroke-width="2" style="display:none"/>
+        <rect id="hit" x="${m.l}" y="0" width="${W-m.l-m.r}" height="${H}" fill="transparent"/></svg>`;
+  $("#traffic").innerHTML = svg;
+  const hit=$("#hit"); hit.onmousemove=e=>{
+    const r=hit.getBoundingClientRect(), i=Math.max(0,Math.min(d.length-1,Math.round((e.clientX-r.left)/r.width*(d.length-1))));
+    $("#cx").setAttribute("x1",X(i)); $("#cx").setAttribute("x2",X(i)); $("#cx").style.display="";
+    $("#cd").setAttribute("cx",X(i)); $("#cd").setAttribute("cy",Y(d[i].gb)); $("#cd").style.display="";
+    const t=$("#tip"); t.innerHTML=`${d[i].hour_ist} IST<br><b>${fmt(d[i].gb)} GB</b>`; t.style.display="block"; t.style.left=(e.clientX+14)+"px"; t.style.top=(e.clientY+14)+"px";};
+  hit.onmouseleave=()=>{$("#tip").style.display="none";$("#cx").style.display="none";$("#cd").style.display="none";};
+}
+
+function spark(x){
+  const d1=x.att_day1, d2=x.att_day2, W=300,H=84,n=288, mx=Math.max(...d1,...d2,1), X=i=>i*W/(n-1), Y=v=>H-14-(H-22)*v/mx;
+  const s=x.start_slot-288, e=x.end_slot-288, line=(a,c,w)=>`<polyline fill="none" stroke="${c}" stroke-width="${w}" stroke-linejoin="round" points="${a.map((v,i)=>X(i)+","+Y(v)).join(" ")}"/>`;
+  let ticks=""; for(let h=0;h<=288;h+=72){ticks+=`<text x="${Math.min(X(h),W-14)}" y="${H-2}" text-anchor="middle">${istStr(288+h).slice(11)}</text>`;}
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Call attempts for ${x.cell_id}, today versus yesterday">
+    <rect x="${X(s)}" y="0" width="${X(Math.min(e,n-1))-X(s)}" height="${H-14}" fill="${css("--sleep")}" opacity=".15"/>
+    ${line(d1,css("--miss"),1.5)}${line(d2,css("--sleep"),2)}${ticks}</svg>
+    <div class="note" style="margin:0 0 4px"><span style="color:var(--miss)">&#9644;</span> yesterday &nbsp; <span style="color:var(--sleep)">&#9644;</span> day 2 &nbsp; call attempts per 5 min, IST clock</div>`;
+}
+function sleeping(){
+  $("#sleep").innerHTML = SLP.map(x=>`<div class="card"><h3>${x.cell_id} <span class="tag" style="color:var(--sleep);border-color:var(--sleep)">sleeping</span></h3>
+    <div class="sub">${x.vendor} · ${x.band_mhz} MHz</div>${spark(x)}
+    <dl><dt>Silent from</dt><dd>${x.start_ist} IST</dd><dt>Until</dt><dd>${x.end_ist} IST (${(x.minutes/60).toFixed(1)} h)</dd>
+    <dt>Reported available</dt><dd>${x.avail_pct_in_run}% of the time</dd>
+    <dt>Call attempts</dt><dd>0 now vs ${x.avg_attempts_yesterday} avg same hours yesterday</dd>
+    <dt>Bytes served</dt><dd>${x.bytes_in_run}</dd></dl></div>`).join("");
+  $("#sleepnote").textContent = `Method: day-2 intervals with avail_sec > 0, rrc_conn = 0 and call_attempts = 0, where the same cell averaged ≥ 3 attempts around the same time the day before (outage and missing slots ignored), in runs of ≥ 24 intervals (2 h). Shorter silences (≤ 65 min in this data) look like normal lulls or outage recovery.`;
+}
+init().catch(e=>{ $("#meta").textContent = "Could not load data: "+e.message+" — run pipeline.py, then server.py."; });
+let rz; addEventListener("resize",()=>{clearTimeout(rz); rz=setTimeout(()=>HM&&drawHeatmap(),150);});
+</script>
+</body>
+</html>

@@ -1,0 +1,71 @@
+RECEIPT: 241255
+
+# Night shift handover (ref NOC-4087)
+
+Streaming pipeline + detection + web console for the 480-cell network exercise.
+Python 3.9+ standard library only - nothing to install.
+
+## How to run
+```
+# put kpi_5min.csv, cells.csv, maintenance.csv in ./data
+python pipeline.py --workers 4     # ~1 second; writes out/*.json
+python server.py                   # open http://localhost:8000  (no login)
+python bench.py                    # rows/sec with 1 and 4 workers
+```
+
+## What I found
+| | |
+|---|---|
+| Rows read / duplicates dropped / readings kept | 277,247 / 5,433 / 271,814 |
+| Missing readings (not outages) | 2,031 (+2,635 slots after decommissioning) |
+| Total downlink traffic (48 h) | 58,680.151 GB (day 1: 29,538.764 / day 2: 29,141.387, UTC days) |
+| Incidents | 28 = 22 unplanned + 6 planned |
+| Unplanned downtime | 1,625 cell-minutes; longest INC-004 (MH1507, 3 cells, 95 min) |
+| Sleeping cells | MH6620-2, MH2553-1, MH3589-2, MH5521-2, MH8159-2 |
+| Average PRB | 42.0 % (ALPHA 42.10, BRAVO 41.92, CHARLIE 41.83) |
+
+BRAVO is 52 of 160 sites but has 14 of the 22 unplanned incidents - worth a look, I did not investigate the cause.
+Four tickets (MH6725, MH3975, MH7521, MH3955) have no outage in the data at all.
+
+## What is wrong in the data dictionary
+- **CHARLIE `prb_util` is a 0-1 fraction** (max 0.995, mean 0.42), ALPHA/BRAVO are 0-100 %. Left alone, CHARLIE
+  cells would look empty and the network average would be wrong (34 % instead of 42 %). The pipeline decides this
+  from the data (vendor max <= 1.0 => multiply by 100) instead of hard-coding it.
+- Time zones: the feed is UTC, maintenance windows are IST (UTC+5:30). Converted before matching; the converted
+  windows line up with the outages (e.g. MH9989 down 03:35-04:25 IST inside 03:00-05:00).
+- Honesty note: I worked from the brief and the CSVs, not the dictionary table itself. Check the two points above
+  against the dictionary line that you see on the page.
+
+## Method (short)
+- R1 dedupe: per (cell, interval) keep the highest `ingest_seq` (2,189 duplicate pairs had different counters).
+- R3 traffic: difference to the cell's previous *present* reading; lower value = restart, so volume = the reading;
+  first reading = 0.
+- R4/R5: down = `avail_sec == 0` only; a missing row breaks a run. Incident = >= 2 consecutive down intervals on a
+  cell; cell incidents on the same site that overlap in time are merged (touching is not overlapping - checked, no
+  such pairs exist, so it makes no difference here). End time shown is exclusive.
+- R6: planned only if the whole incident lies inside a window of that site. (Counting "start inside" gives the same 6.)
+- Sleeping cells (my own method): day-2 interval with `avail_sec > 0`, `rrc_conn = 0`, `call_attempts = 0`, where the
+  same cell averaged >= 3 attempts +/-30 min around the same time yesterday (outage/missing slots ignored); runs of
+  >= 24 intervals (2 h). Result separates cleanly: 5 runs of 36-56 intervals, everything else <= 13.
+  Cells that are quiet at the same hours every day are not flagged.
+
+## Pipeline design
+The reader streams the CSV one line at a time and sends batches (4,000 lines) to N worker processes, routed by cell
+so one cell always goes to the same worker. Queues are bounded, so the reader waits if workers fall behind. Each
+worker keeps one fixed-size grid per cell (576 slots), not the file - memory is cells x intervals regardless of
+file size or duplicates. Workers return per-cell results; the main process merges sites/incidents.
+
+## What I cut
+No true live mode (the file is replayed as fast as possible; a real feed would finalise a slot 2 h after its interval,
+rule R2). No tests beyond a second, independent pandas implementation that I used to cross-check traffic, incident and
+planned counts (all matched). No auth, no persistence - the API serves the JSON files in `out/`.
+
+## Throughput (this machine: 12 CPU cores, Python 3.11, Windows, best of 3)
+| workers | rows/second |
+|---|---|
+| 1 | 1 worker(s): 148,613 |
+| 4 | 332,938 |
+4 workers is about 2.2x faster than 1, not 4x. A single reader process has to read every line and hand it to the workers, and passing data between processes costs time on Windows, so the reader becomes the limit before the workers do.
+
+## API (every JSON document has `"handover_ref": "NOC-4087"`)
+`/api/summary` `/api/incidents` `/api/sleeping` `/api/traffic` `/api/heatmap` `/api/health`
