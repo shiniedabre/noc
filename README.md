@@ -68,9 +68,22 @@ the initial pipeline checkpoint.
 ## Throughput (this machine: 12 CPU cores, Python 3.11, Windows, best of 3)
 | workers | rows/second |
 |---|---|
-| 1 | 1 worker(s): 148,613 |
-| 4 | 332,938 |
+| 1 | 145,881 |
+| 4 | 320,969 |
 4 workers is about 2.2x faster than 1, not 4x. A single reader process has to read every line and hand it to the workers, and passing data between processes costs time on Windows, so the reader becomes the limit before the workers do.
 
 ## API (every JSON document has `"handover_ref": "NOC-4087"`)
 `/api/summary` `/api/incidents` `/api/sleeping` `/api/traffic` `/api/heatmap` `/api/health`
+
+
+## Change request
+- Late rows: the first run saves a checkpoint of each cell's 576-slot grid (out/state.pkl).
+  `python apply_late.py --late data/kpi_late.csv` streams only the late rows into it,
+  applies R1 (highest ingest_seq wins), and recomputes. kpi_5min.csv is not re-read.
+  102 late rows: 78 gap fills, 24 replacements.
+- New rule: an incident needs 3 down intervals in a row (MIN_RUN in pipeline.py, or --min-run).
+- Result: clean readings 271,892; total traffic 58,689.83 GB; unplanned incidents 20
+  (22 before the change: the late rows add one new outage at MH5611, and the 3-interval
+  rule removes three short ones).
+- Checked: the checkpoint method gives exactly the same output as a full re-run on the
+  combined file, and an independent pandas calculation agrees.
