@@ -6,7 +6,7 @@ processes, and writes JSON results to out/.
 
     python pipeline.py --workers 4
 """
-import argparse, csv, json, multiprocessing as mp, os, sys, time
+import argparse, csv, json, multiprocessing as mp, os, pickle, sys, time
 from array import array
 from datetime import datetime, timedelta, timezone
 
@@ -17,6 +17,7 @@ SLOTS_PER_DAY = 288
 IST = timedelta(hours=5, minutes=30)
 
 # ---- detection settings (all explained in README) ----
+MIN_RUN = 3            # CHANGE REQUEST: incident needs this many down intervals in a row (was 2)
 SLEEP_MIN_RUN = 24      # >= 2 hours of silence while "available"
 SLEEP_BASELINE_MIN = 3  # yesterday's smoothed call attempts must be >= this
 SLEEP_BASE_WIN = 6      # +/- 30 min smoothing window on yesterday
@@ -59,6 +60,15 @@ class CellState:
         self.att = array("i", [0]) * SLOTS
         self.avail = array("i", [-1]) * SLOTS     # -1 = no row (missing)
         self.dups = 0
+
+    def to_tuple(self):
+        return (self.seq, self.dl, self.prb, self.rrc, self.att, self.avail, self.dups)
+
+    @classmethod
+    def from_tuple(cls, t):
+        st = cls.__new__(cls)
+        st.seq, st.dl, st.prb, st.rrc, st.att, st.avail, st.dups = t
+        return st
 
 
 def analyse_cell(st):
@@ -103,6 +113,24 @@ def find_sleep(st, down):
     return runs, flagged
 
 
+def analyse_grid(st, with_grid=False):
+    """Everything we derive from one cell's grid. Used by the workers on the
+    first pass and again by apply_late.py on the saved checkpoint."""
+    vol, down = analyse_cell(st)
+    runs, flagged = find_sleep(st, down)
+    prbs = [p for p in st.prb if p >= 0]
+    r = {
+        "vol": vol, "down": down, "att": list(st.att), "rrc": list(st.rrc),
+        "avail": list(st.avail), "prb_sum": sum(prbs), "prb_n": len(prbs),
+        "prb_max": max(prbs) if prbs else 0.0,
+        "dups": st.dups, "sleep_runs": runs,
+        "rows": sum(1 for a in st.avail if a >= 0),
+    }
+    if with_grid:
+        r["grid"] = st.to_tuple()      # saved as a checkpoint so late rows need no re-read
+    return r
+
+
 def worker(wid, q, out_q):
     cells = {}
     rows = 0
@@ -125,18 +153,7 @@ def worker(wid, q, out_q):
                 st.prb[s] = float(f[4]) if f[4] != "" else -1.0
                 st.rrc[s] = int(f[5]); st.att[s] = int(f[7])
                 st.avail[s] = int(f[8])
-    result = {}
-    for cid, st in cells.items():
-        vol, down = analyse_cell(st)
-        runs, flagged = find_sleep(st, down)
-        prbs = [p for p in st.prb if p >= 0]
-        result[cid] = {
-            "vol": vol, "down": down, "att": list(st.att), "rrc": list(st.rrc),
-            "avail": list(st.avail), "prb_sum": sum(prbs), "prb_n": len(prbs),
-            "prb_max": max(prbs) if prbs else 0.0,
-            "dups": st.dups, "sleep_runs": runs,
-            "rows": sum(1 for a in st.avail if a >= 0),
-        }
+    result = {cid: analyse_grid(st, with_grid=True) for cid, st in cells.items()}
     out_q.put((wid, rows, result))
 
 
@@ -211,7 +228,7 @@ def merge_intervals(iv):
     return out
 
 
-def build_outputs(cells, wins, results, n_lines, elapsed, workers):
+def build_outputs(cells, wins, results, n_lines, elapsed, workers, min_run=MIN_RUN, extra=None):
     # ---- vendor PRB scale: the data decides, not the page -------------
     vmax, vsum, vn = {}, {}, {}
     for cid, r in results.items():
@@ -243,7 +260,7 @@ def build_outputs(cells, wins, results, n_lines, elapsed, workers):
                 e = s
                 while e + 1 < SLOTS and d[e + 1]:
                     e += 1
-                if e - s + 1 >= 2:
+                if e - s + 1 >= min_run:
                     by_site.setdefault(cells[cid]["site_id"], []).append((s, e + 1, {cid}))
                     cell_runs.append((cid, s, e))
                 s = e + 1
@@ -342,6 +359,7 @@ def build_outputs(cells, wins, results, n_lines, elapsed, workers):
         "avg_prb_pct": prb_all, "avg_prb_pct_by_vendor": prb_by_vendor,
         "prb_scale_applied": scale,
         "touching_incident_pairs": touching,
+        "incident_min_intervals": min_run,
         "dictionary_findings": [
             "CHARLIE prb_util is a 0-1 fraction (max %.3f, mean %.3f) while ALPHA/BRAVO are 0-100 percent; "
             "scaled x100 so rule R7 (0-100) holds." % (vmax.get("CHARLIE", 0), vsum["CHARLIE"] / vn["CHARLIE"]),
@@ -350,6 +368,8 @@ def build_outputs(cells, wins, results, n_lines, elapsed, workers):
         "perf": {"workers": workers, "seconds": round(elapsed, 3),
                  "rows_per_sec": round(n_lines / elapsed)},
     }
+    if extra:
+        summary.update(extra)
     return {
         "summary": summary,
         "incidents": {"handover_ref": HANDOVER_REF, "incidents": incidents},
@@ -357,7 +377,7 @@ def build_outputs(cells, wins, results, n_lines, elapsed, workers):
         "traffic": {"handover_ref": HANDOVER_REF, "hourly": hourly,
                     "slot_gb": [round(v / 1e9, 4) for v in net]},
         "heatmap": {"handover_ref": HANDOVER_REF, "slots": SLOTS, "epoch_utc": iso(0),
-                    "legend": ["ok", "partial", "brief down (1 slot)", "unplanned incident",
+                    "legend": ["ok", "partial", "brief down (too short to be an incident)", "unplanned incident",
                                "planned incident", "missing row", "decommissioned", "sleeping suspect"],
                     "rows": rows},
     }
@@ -368,11 +388,15 @@ def main():
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="out")
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--min-run", type=int, default=MIN_RUN, help="down intervals in a row that make an incident")
     a = ap.parse_args()
     cells, wins, results, n, el, = run_pipeline(
         os.path.join(a.data, "kpi_5min.csv"), os.path.join(a.data, "cells.csv"),
         os.path.join(a.data, "maintenance.csv"), a.workers)
-    outs = build_outputs(cells, wins, results, n, el, a.workers)
+    outs = build_outputs(cells, wins, results, n, el, a.workers, min_run=a.min_run)
+    os.makedirs(a.out, exist_ok=True)
+    with open(os.path.join(a.out, "state.pkl"), "wb") as fh:      # checkpoint for apply_late.py
+        pickle.dump({"grids": {c: r["grid"] for c, r in results.items()}, "n_lines": n}, fh)
     os.makedirs(a.out, exist_ok=True)
     for name, doc in outs.items():
         assert doc.get("handover_ref") == HANDOVER_REF

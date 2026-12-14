@@ -12,7 +12,9 @@ say "I'm fine" but serve nobody. Then show it on a web page.
 3. `git init` then `git add .` then `git commit -m "first commit"`. The brief wants a commit at least every 30 minutes - set a phone alarm.
 
 ## 2. Run it (1 minute)
-`python pipeline.py --workers 4` - prints the numbers and writes `out/*.json`.
+`python pipeline.py --workers 4` - prints the numbers and writes `out/*.json` plus the checkpoint in `out/state.pkl`.
+`python apply_late.py --late data/kpi_late.csv` - applies late rows to that checkpoint and refreshes the output JSON.
+Run the late-row pass once after generating a fresh checkpoint.
 `python server.py` - open http://localhost:8000.
 
 ## 3. Understand each rule by hand (the interview will test this)
@@ -21,7 +23,7 @@ say "I'm fine" but serve nobody. Then show it on a web page.
 - **Traffic (R3):** `dl_bytes_total` is an odometer. Trip distance = this reading - last reading. If the number goes
   *down*, the odometer was reset: the new reading is the trip. Example: 100 -> 160 -> 30 gives 60, then 30.
 - **Down (R4):** only `avail_sec == 0`. A row that is absent is *not* down.
-- **Incident (R5):** two or more consecutive down rows on one cell. Cells of the same site whose down-times overlap
+- **Incident (R5):** three or more consecutive down rows on one cell. Cells of the same site whose down-times overlap
   are one incident (a tower power cut takes all 3 cells at once).
 - **Planned (R6):** the incident must sit entirely inside that site's maintenance window.
 - **Time zone trap:** data is UTC, windows are IST. IST = UTC + 5:30. Subtract 5:30 from the window to get UTC.
@@ -48,5 +50,6 @@ cells are sharded by id; why the sleeping-cell rule compares with yesterday. Try
 (`SLEEP_MIN_RUN` at top of pipeline.py) and re-run - that is the kind of live change they ask for.
 
 ## 8. The locked "Change request"
-It unlocks later. The code is split into small functions (`build_outputs`, `find_sleep`, `merge_intervals`), so most changes
-are a few lines. Remember: every JSON your API returns must still carry `"handover_ref": "NOC-4087"` (server.py adds it).
+The late-row pass updates the saved cell grids, retaining the row with the highest `ingest_seq` for each cell and
+interval, then recomputes the outputs. The incident threshold is three consecutive down intervals (15 minutes).
+Every JSON your API returns must still carry `"handover_ref": "NOC-4087"`.

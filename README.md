@@ -9,6 +9,7 @@ Python 3.9+ standard library only - nothing to install.
 ```
 # put kpi_5min.csv, cells.csv, maintenance.csv in ./data
 python pipeline.py --workers 4     # ~1 second; writes out/*.json
+python apply_late.py --late data/kpi_late.csv  # apply late rows to that checkpoint
 python server.py                   # open http://localhost:8000  (no login)
 python bench.py                    # rows/sec with 1 and 4 workers
 ```
@@ -16,11 +17,11 @@ python bench.py                    # rows/sec with 1 and 4 workers
 ## What I found
 | | |
 |---|---|
-| Rows read / duplicates dropped / readings kept | 277,247 / 5,433 / 271,814 |
-| Missing readings (not outages) | 2,031 (+2,635 slots after decommissioning) |
-| Total downlink traffic (48 h) | 58,680.151 GB (day 1: 29,538.764 / day 2: 29,141.387, UTC days) |
-| Incidents | 28 = 22 unplanned + 6 planned |
-| Unplanned downtime | 1,625 cell-minutes; longest INC-004 (MH1507, 3 cells, 95 min) |
+| Rows read / duplicates dropped / readings kept | 277,349 / 5,457 / 271,892 (includes 102 late rows) |
+| Missing readings (not outages) | 1,953 (+2,635 slots after decommissioning) |
+| Total downlink traffic (48 h) | 58,689.833 GB (day 1: 29,538.764 / day 2: 29,151.069, UTC days) |
+| Incidents | 26 = 20 unplanned + 6 planned |
+| Unplanned downtime | 1,730 cell-minutes; longest INC-003 |
 | Sleeping cells | MH6620-2, MH2553-1, MH3589-2, MH5521-2, MH8159-2 |
 | Average PRB | 42.0 % (ALPHA 42.10, BRAVO 41.92, CHARLIE 41.83) |
 
@@ -40,7 +41,7 @@ Four tickets (MH6725, MH3975, MH7521, MH3955) have no outage in the data at all.
 - R1 dedupe: per (cell, interval) keep the highest `ingest_seq` (2,189 duplicate pairs had different counters).
 - R3 traffic: difference to the cell's previous *present* reading; lower value = restart, so volume = the reading;
   first reading = 0.
-- R4/R5: down = `avail_sec == 0` only; a missing row breaks a run. Incident = >= 2 consecutive down intervals on a
+- R4/R5: down = `avail_sec == 0` only; a missing row breaks a run. Incident = >= 3 consecutive down intervals on a
   cell; cell incidents on the same site that overlap in time are merged (touching is not overlapping - checked, no
   such pairs exist, so it makes no difference here). End time shown is exclusive.
 - R6: planned only if the whole incident lies inside a window of that site. (Counting "start inside" gives the same 6.)
@@ -59,6 +60,10 @@ file size or duplicates. Workers return per-cell results; the main process merge
 No true live mode (the file is replayed as fast as possible; a real feed would finalise a slot 2 h after its interval,
 rule R2). No tests beyond a second, independent pandas implementation that I used to cross-check traffic, incident and
 planned counts (all matched). No auth, no persistence - the API serves the JSON files in `out/`.
+
+The late-row pass loads the saved `out/state.pkl`, applies `data/kpi_late.csv` using the same highest-`ingest_seq`
+rule, then recomputes results from the updated grids without rereading the full KPI feed. Run it once after generating
+the initial pipeline checkpoint.
 
 ## Throughput (this machine: 12 CPU cores, Python 3.11, Windows, best of 3)
 | workers | rows/second |

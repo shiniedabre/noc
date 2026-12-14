@@ -66,7 +66,7 @@ svg text{fill:var(--ink2);font-size:11px}
 
   <section>
     <h2>Incidents</h2>
-    <p class="hint">2+ intervals in a row with avail_sec = 0, overlapping cells on one site merged. Click a row to find it on the map. Times are IST (UTC+5:30).</p>
+    <p class="hint" id="inchint">Several intervals in a row with avail_sec = 0, overlapping cells on one site merged. Click a row to find it on the map. Times are IST (UTC+5:30).</p>
     <div class="filters" id="filters" role="group" aria-label="Filter incidents">
       <button data-f="all" aria-pressed="true">All</button>
       <button data-f="u" aria-pressed="false">Unplanned</button>
@@ -103,7 +103,7 @@ svg text{fill:var(--ink2);font-size:11px}
 const $ = s => document.querySelector(s);
 const fmt = n => n.toLocaleString("en-IN",{maximumFractionDigits:1});
 const COL = ["--ok","--partial","--blip","--unpl","--plan","--miss","--decom","--sleep"];
-const LABEL = ["Normal","Partly available","Brief down (1 interval, not an incident)","Unplanned incident","Planned incident","Missing row (not an outage)","Decommissioned","Sleeping suspect"];
+const LABEL = ["Normal","Partly available","Brief down (too short to be an incident)","Unplanned incident","Planned incident","Missing row (not an outage)","Decommissioned","Sleeping suspect"];
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 let S, INC, SLP, TRF, HM, filter = "all", hi = null;
 const SLOTS = 576, EPOCH = Date.UTC(2026,11,7), IST = 330*60000;
@@ -118,6 +118,7 @@ async function init(){
   kpis(); incTable(); legend(); drawHeatmap(); traffic(); sleeping();
 }
 function kpis(){
+  $("#inchint").textContent = $("#inchint").textContent.replace("Several", S.incident_min_intervals+" or more");
   const items = [
     [fmt(S.total_traffic_gb)+" GB","Total downlink traffic, 48 h"],
     [S.incidents_unplanned,"Unplanned incidents"],
